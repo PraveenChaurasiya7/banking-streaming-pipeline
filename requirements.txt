@@ -1,0 +1,15 @@
+# requirements.txt
+# Install on EMR master node via bootstrap action:
+#   pip install -r requirements.txt --break-system-packages
+
+# PySpark (version must match the EMR release — EMR 6.10 ships Spark 3.3)
+pyspark==3.3.2
+
+# HTTP client for Gupchup SMS API calls (used inside foreachPartition)
+requests==2.31.0
+
+# AWS SDK — used by the Glue monitoring job and Lambda notifier
+boto3==1.34.0
+
+# Oracle JDBC driver is loaded via --packages in spark-submit (see deploy script)
+# No pip install needed for JDBC

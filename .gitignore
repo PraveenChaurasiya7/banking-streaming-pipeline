@@ -1,0 +1,29 @@
+# Virtual environment — never commit this
+venv/
+
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Environment variables / secrets — never commit
+.env
+*.env
+
+# Data files — too large for GitHub
+data/
+
+# macOS system files
+.DS_Store
+
+# IDE files
+.vscode/
+.idea/
+
+# Spark checkpoint files
+checkpoints/
+
+# Log files
+*.log
