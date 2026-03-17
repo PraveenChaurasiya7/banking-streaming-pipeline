@@ -23,7 +23,7 @@ Kafka → PySpark Streaming → SMS API → S3 (Parquet) + Oracle DB → Athena
 - [x] Step 1 — Project structure & config
 - [x] Step 2 — Local Kafka + fake data generator
 - [x] Step 3 — PySpark streaming job
-- [ ] Step 4 — Data enrichment
+- [x] Step 4 — Data enrichment
 - [ ] Step 5 — SMS notification
 - [ ] Step 6 — Storage layer
 - [ ] Step 7 — Query layer (DuckDB)
