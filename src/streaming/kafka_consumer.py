@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from src.streaming.schema import TRANSACTION_SCHEMA
+from src.enrichment.data_enricher import DataEnricher
 from config.settings import AppConfig
 
 logging.basicConfig(
@@ -104,6 +105,7 @@ def read_kafka_stream(spark: SparkSession, config: AppConfig):
         .option("subscribe",               config.KAFKA_TOPIC)
         .option("startingOffsets",         "latest")
         .option("maxOffsetsPerTrigger",    config.MAX_OFFSETS_PER_TRIGGER)
+        .option("failOnDataLoss",          "false") # Added to continue with available offset (it changes with every rerun of Docker)
         .load()
     )
 
@@ -184,7 +186,52 @@ def parse_transactions(raw_df):
 # 4. Process each micro-batch
 # ─────────────────────────────────────────────────────────────────────────────
 
-def process_batch(batch_df, batch_id: int):
+def process_batch(batch_df, batch_id: int, enricher: DataEnricher):
+    """
+    Called automatically by Spark every 2 minutes.
+    Now enriches each batch before logging.
+    """
+    # Add row_id and processed_at (safe here inside foreachBatch)
+    batch_df = (
+        batch_df
+        .withColumn("row_id",       F.monotonically_increasing_id())
+        .withColumn("processed_at", F.current_timestamp())
+    )
+
+    count = batch_df.count()
+
+    if count == 0:
+        logger.info(f"[Batch {batch_id}] Empty batch — waiting for messages ...")
+        return
+
+    # ── Enrich ───────────────────────────────────────────────────────────────
+    enriched_df = enricher.enrich(batch_df)
+
+    # ── Summary counts ────────────────────────────────────────────────────────
+    total         = enriched_df.count()
+    with_offer    = enriched_df.filter(F.col("offer_id").isNotNull()).count()
+    sms_eligible  = enriched_df.filter(F.col("sms_message").isNotNull()).count()
+    without_offer = total - with_offer
+
+    logger.info(f"[Batch {batch_id}] ── Batch Summary ──────────────────")
+    logger.info(f"[Batch {batch_id}]   Total rows      : {total:,}")
+    logger.info(f"[Batch {batch_id}]   With offer      : {with_offer:,}")
+    logger.info(f"[Batch {batch_id}]   Without offer   : {without_offer:,}")
+    logger.info(f"[Batch {batch_id}]   SMS eligible    : {sms_eligible:,}")
+    logger.info(f"[Batch {batch_id}] ───────────────────────────────────")
+
+    # ── Show enriched sample ──────────────────────────────────────────────────
+    logger.info(f"[Batch {batch_id}] Sample enriched rows:")
+    enriched_df.select(
+        "account_id",
+        "customer_name",
+        "customer_phone",
+        "merchant_name",
+        "offer_description",
+        "sms_message",
+    ).show(5, truncate=60)
+
+def old_process_batch(batch_df, batch_id: int):
     """
     Called automatically by Spark every 2 minutes with the latest batch.
 
@@ -246,6 +293,9 @@ def main():
     # Suppress noisy Spark logs — only show warnings and errors
     spark.sparkContext.setLogLevel("WARN")
 
+    # Create enricher once — loads and caches reference data at startup
+    enricher = DataEnricher(spark)
+
     logger.info("=" * 55)
     logger.info("  Banking Streaming Pipeline — Step 3")
     logger.info("  PySpark Structured Streaming")
@@ -253,7 +303,27 @@ def main():
 
     # Read raw stream from Kafka
     raw_stream = read_kafka_stream(spark, config)
+    parsed_stream = parse_transactions(raw_stream)
 
+    query = (
+        parsed_stream
+        .writeStream
+        .outputMode("append")
+        # Pass enricher via lambda so it's available inside process_batch
+        .foreachBatch(lambda df, bid: process_batch(df, bid, enricher))
+        .trigger(processingTime=config.TRIGGER_INTERVAL)
+        .option("checkpointLocation", "./checkpoints/streaming")
+        .start()
+    )
+
+    logger.info(f"Streaming query started!")
+    logger.info(f"Trigger interval : {config.TRIGGER_INTERVAL}")
+    logger.info(f"Kafka topic      : {config.KAFKA_TOPIC}")
+    logger.info(f"Waiting for messages ... (Ctrl+C to stop)")
+
+    query.awaitTermination()
+
+    """
     # Parse and flatten the JSON
     parsed_stream = parse_transactions(raw_stream)
 
@@ -275,6 +345,8 @@ def main():
     logger.info(f"Waiting for messages ... (Ctrl+C to stop)")
 
     query.awaitTermination()
+    """
+    
 
 
 if __name__ == "__main__":
